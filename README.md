@@ -20,28 +20,30 @@ bootstrap/
 └── github-oidc.yml   # Se crea una sola vez: rol OIDC para GitHub Actions (sin Access Keys)
 ```
 
-## Stacks y responsables
+## Stacks
 
-| Orden | Stack | Plantilla | Responsable |
-|---|---|---|---|
-| 1 | `S3-<Integrante1>` | s3.yml | Integrante 1 |
-| 2 | `IAM-<Integrante1>` | iam.yml | Integrante 1 |
-| 3 | `SecurityGroups-<Integrante1>` | security.yml | Integrante 1 |
-| 4 | `EC2-<Integrante2>` | ec2.yml | Integrante 2 |
-| 5 | `ALB-ASG-<Integrante2>` | alb-asg.yml | Integrante 2 |
-| 6 | `Automation-<Integrante2>` | automation.yml | Integrante 2 |
+Autor: **Jose David Barragan**. Todos los recursos usan la nomenclatura `<Recurso>-Jose-Barragan`.
 
-El workflow `deploy.yml` lo desarrolla el Integrante 1 y `destroy.yml` el Integrante 2. Los nombres se configuran en `STUDENT_1` y `STUDENT_2` dentro de ambos workflows.
+| Orden | Stack | Plantilla |
+|---|---|---|
+| 1 | `S3-Jose-Barragan` | s3.yml |
+| 2 | `IAM-Jose-Barragan` | iam.yml |
+| 3 | `SecurityGroups-Jose-Barragan` | security.yml |
+| 4 | `EC2-Jose-Barragan` | ec2.yml |
+| 5 | `ALB-ASG-Jose-Barragan` | alb-asg.yml |
+| 6 | `Automation-Jose-Barragan` | automation.yml |
+
+El nombre se configura en `STUDENT_1` y `STUDENT_2` dentro de ambos workflows.
 
 ## Puesta en marcha (una sola vez)
 
-1. En CloudFormation, crear el stack `GitHubActions-OIDC` con `bootstrap/github-oidc.yml` (parámetros: usuario de GitHub y nombre del repo).
+1. En CloudFormation, crear el stack `GitHubActions-OIDC` con `bootstrap/github-oidc.yml` (parámetros: usuario y repo de GitHub con sus IDs numéricos).
 2. En GitHub → *Settings → Environments*, crear `production`, limitarlo a la rama `main` y agregar el secreto `AWS_ROLE_ARN` con el Output `RoleArn`.
 3. Proteger `main` y `develop`: PR obligatorio, 1 aprobación, descartar aprobaciones obsoletas, exigir aprobación del último push.
 
 ## Flujo de trabajo (GitFlow)
 
-`feature/*` → PR a `develop` (aprobado por el otro integrante) → PR de `develop` a `main` → **Deploy** automático.
+`feature/*` → PR a `develop` → PR de `develop` a `main` → **Deploy** automático.
 
 ## Funcionamiento
 
