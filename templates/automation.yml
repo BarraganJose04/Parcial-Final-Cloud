@@ -117,16 +117,31 @@ Resources:
         LogGroup: !Ref LaunchTemplateUpdaterLogs
       Code:
         ZipFile: |
-          import base64, boto3, cfnresponse
+          import base64, json, urllib.request
+          import boto3
           ec2 = boto3.client('ec2')
           asg = boto3.client('autoscaling')
+
+          def send(event, context, status, data, physical_id, reason=None):
+              body = json.dumps({
+                  'Status': status,
+                  'Reason': reason or f'Ver CloudWatch Logs: {context.log_stream_name}',
+                  'PhysicalResourceId': physical_id,
+                  'StackId': event['StackId'],
+                  'RequestId': event['RequestId'],
+                  'LogicalResourceId': event['LogicalResourceId'],
+                  'Data': data,
+              }).encode()
+              request = urllib.request.Request(event['ResponseURL'], data=body, method='PUT',
+                                               headers={'Content-Type': '', 'Content-Length': str(len(body))})
+              urllib.request.urlopen(request, timeout=30)
 
           def handler(event, context):
               props = event['ResourceProperties']
               physical_id = event.get('PhysicalResourceId', 'lt-version-pending')
               try:
                   if event['RequestType'] == 'Delete':
-                      cfnresponse.send(event, context, cfnresponse.SUCCESS, {}, physical_id)
+                      send(event, context, 'SUCCESS', {}, physical_id)
                       return
                   lt_id = props['LaunchTemplateId']
                   source = ec2.describe_launch_template_versions(
@@ -154,16 +169,16 @@ Resources:
                       print('Instance refresh iniciado')
                   except Exception as refresh_error:
                       print(f'Instance refresh no iniciado: {refresh_error}')
-                  cfnresponse.send(event, context, cfnresponse.SUCCESS,
-                                   {'Version': str(new_version)}, f'{lt_id}:{new_version}')
+                  send(event, context, 'SUCCESS', {'Version': str(new_version)}, f'{lt_id}:{new_version}')
               except Exception as error:
                   print(f'ERROR: {error}')
-                  cfnresponse.send(event, context, cfnresponse.FAILED, {}, physical_id, reason=str(error)[:250])
+                  send(event, context, 'FAILED', {}, physical_id, reason=str(error)[:250])
 
   LaunchTemplateVersion2:
     Type: Custom::LaunchTemplateVersion
     Properties:
       ServiceToken: !GetAtt LaunchTemplateUpdaterFunction.Arn
+      ServiceTimeout: 300
       LaunchTemplateId: !ImportValue
         Fn::Sub: ${AlbAsgStackName}-LaunchTemplateId
       AsgName: !ImportValue
