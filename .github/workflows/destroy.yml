@@ -17,8 +17,8 @@ concurrency:
 
 env:
   AWS_REGION: us-east-1
-  STUDENT_1: Jose-Barragan   # Integrante 1: S3, IAM, Security
-  STUDENT_2: Esteban-Perez   # Integrante 2: EC2, ALB-ASG, Automation
+  STUDENT_1: Jose-Barragan   # Stacks S3, IAM, Security
+  STUDENT_2: Jose-Barragan   # Stacks EC2, ALB-ASG, Automation
 
 jobs:
   destroy:
