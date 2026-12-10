@@ -1,0 +1,86 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Stack 2 - IAM Security. Politica de minimo privilegio, rol EC2 e Instance Profile para acceder a S3.
+
+Parameters:
+  StudentName:
+    Type: String
+    Description: Nombre-Apellido del estudiante (sin tildes ni espacios)
+  S3StackName:
+    Type: String
+    Description: Nombre del stack S3 (para importar el bucket)
+
+Resources:
+  S3AccessPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub Policy-S3-${StudentName}
+      Description: Minimo privilegio - leer app/ y escribir logs/ en el bucket del examen
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DescargarAplicacion
+            Effect: Allow
+            Action: s3:GetObject
+            Resource:
+              - !Sub
+                - '${Arn}/app/*'
+                - Arn: !ImportValue
+                    Fn::Sub: ${S3StackName}-BucketArn
+          - Sid: SubirLogs
+            Effect: Allow
+            Action: s3:PutObject
+            Resource:
+              - !Sub
+                - '${Arn}/logs/*'
+                - Arn: !ImportValue
+                    Fn::Sub: ${S3StackName}-BucketArn
+
+  EC2Role:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub Role-EC2-${StudentName}
+      Description: Rol para las instancias EC2 (estatica y ASG)
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Ref S3AccessPolicy
+      Tags:
+        - Key: Name
+          Value: !Sub Role-EC2-${StudentName}
+
+  EC2InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      InstanceProfileName: !Sub InstanceProfile-${StudentName}
+      Roles:
+        - !Ref EC2Role
+
+Outputs:
+  PolicyArn:
+    Description: ARN de la politica IAM
+    Value: !Ref S3AccessPolicy
+  RoleName:
+    Description: Nombre del rol IAM
+    Value: !Ref EC2Role
+    Export:
+      Name: !Sub ${AWS::StackName}-RoleName
+  RoleArn:
+    Description: ARN del rol IAM
+    Value: !GetAtt EC2Role.Arn
+    Export:
+      Name: !Sub ${AWS::StackName}-RoleArn
+  InstanceProfileName:
+    Description: Nombre del Instance Profile
+    Value: !Ref EC2InstanceProfile
+    Export:
+      Name: !Sub ${AWS::StackName}-InstanceProfileName
+  InstanceProfileArn:
+    Description: ARN del Instance Profile
+    Value: !GetAtt EC2InstanceProfile.Arn
+    Export:
+      Name: !Sub ${AWS::StackName}-InstanceProfileArn

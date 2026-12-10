@@ -1,0 +1,71 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Stack 1 - S3 Storage. Bucket privado para la aplicacion web (app/) y los logs de despliegue (logs/deploy/, logs/debug/).
+
+Parameters:
+  StudentName:
+    Type: String
+    Description: Nombre-Apellido del estudiante (sin tildes ni espacios)
+  BucketName:
+    Type: String
+    AllowedPattern: '^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$'
+    Description: Nombre global del bucket (solo minusculas)
+
+Resources:
+  AppBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Ref BucketName
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      Tags:
+        - Key: Name
+          Value: !Sub S3-${StudentName}
+
+  AppBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref AppBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource:
+              - !GetAtt AppBucket.Arn
+              - !Sub '${AppBucket.Arn}/*'
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+
+Outputs:
+  BucketName:
+    Description: Nombre del bucket
+    Value: !Ref AppBucket
+    Export:
+      Name: !Sub ${AWS::StackName}-BucketName
+  BucketArn:
+    Description: ARN del bucket
+    Value: !GetAtt AppBucket.Arn
+    Export:
+      Name: !Sub ${AWS::StackName}-BucketArn
+  AppPrefix:
+    Description: Prefijo de la aplicacion
+    Value: !Sub s3://${AppBucket}/app/
+  DeployLogsPrefix:
+    Description: Prefijo de logs de despliegue
+    Value: !Sub s3://${AppBucket}/logs/deploy/
+  DebugLogsPrefix:
+    Description: Prefijo de logs de depuracion
+    Value: !Sub s3://${AppBucket}/logs/debug/

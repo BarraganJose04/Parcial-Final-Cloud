@@ -1,0 +1,138 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: aws-infra
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: us-east-1
+  # Nomenclatura: Nombre-Apellido de cada integrante (sin tildes ni espacios)
+  STUDENT_1: Jose-Barragan   # Integrante 1: S3, IAM, Security
+  STUDENT_2: Esteban-Perez   # Integrante 2: EC2, ALB-ASG, Automation
+
+jobs:
+  deploy:
+    name: Deploy
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Prepare variables
+        run: |
+          ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+          VPC_ID=$(aws ec2 describe-vpcs --filters Name=is-default,Values=true --query 'Vpcs[0].VpcId' --output text)
+          [ "$VPC_ID" = "None" ] && { echo "::error::No existe VPC por defecto en $AWS_REGION"; exit 1; }
+          read -r SUBNET_A SUBNET_B <<< "$(aws ec2 describe-subnets \
+            --filters Name=vpc-id,Values=$VPC_ID Name=default-for-az,Values=true \
+            --query 'Subnets[].[AvailabilityZone,SubnetId]' --output text | sort | head -2 | awk '{print $2}' | xargs)"
+          {
+            echo "S3_STACK=S3-$STUDENT_1"
+            echo "IAM_STACK=IAM-$STUDENT_1"
+            echo "SECURITY_STACK=SecurityGroups-$STUDENT_1"
+            echo "EC2_STACK=EC2-$STUDENT_2"
+            echo "ALB_ASG_STACK=ALB-ASG-$STUDENT_2"
+            echo "AUTOMATION_STACK=Automation-$STUDENT_2"
+            echo "BUCKET_NAME=s3-${STUDENT_1,,}-$ACCOUNT_ID"
+            echo "VPC_ID=$VPC_ID"
+            echo "SUBNET_A=$SUBNET_A"
+            echo "SUBNET_B=$SUBNET_B"
+          } >> "$GITHUB_ENV"
+          # Elimina stacks que quedaron en ROLLBACK_COMPLETE de un intento fallido
+          for s in S3-$STUDENT_1 IAM-$STUDENT_1 SecurityGroups-$STUDENT_1 EC2-$STUDENT_2 ALB-ASG-$STUDENT_2 Automation-$STUDENT_2; do
+            st=$(aws cloudformation describe-stacks --stack-name "$s" --query 'Stacks[0].StackStatus' --output text 2>/dev/null || true)
+            if [ "$st" = "ROLLBACK_COMPLETE" ]; then
+              echo "Eliminando $s ($st)"; aws cloudformation delete-stack --stack-name "$s"
+              aws cloudformation wait stack-delete-complete --stack-name "$s"
+            fi
+          done
+          echo "VPC=$VPC_ID | Subredes=$SUBNET_A,$SUBNET_B"
+
+      - name: Deploy S3 Stack
+        run: |
+          aws cloudformation deploy --stack-name "$S3_STACK" \
+            --template-file templates/s3.yml --no-fail-on-empty-changeset \
+            --parameter-overrides StudentName=$STUDENT_1 BucketName=$BUCKET_NAME \
+            --tags Proyecto=ExamenFinal Estudiante=$STUDENT_1
+
+      - name: Upload web app to S3
+        run: |
+          (cd app && zip -qr ../app.zip .)
+          aws s3 cp app.zip "s3://$BUCKET_NAME/app/app.zip"
+          for prefix in logs/deploy/ logs/debug/; do
+            aws s3api put-object --bucket "$BUCKET_NAME" --key "$prefix" > /dev/null
+          done
+          aws s3 ls "s3://$BUCKET_NAME/" --recursive
+
+      - name: Deploy IAM Stack
+        run: |
+          aws cloudformation deploy --stack-name "$IAM_STACK" \
+            --template-file templates/iam.yml --no-fail-on-empty-changeset \
+            --capabilities CAPABILITY_NAMED_IAM \
+            --parameter-overrides StudentName=$STUDENT_1 S3StackName=$S3_STACK \
+            --tags Proyecto=ExamenFinal Estudiante=$STUDENT_1
+
+      - name: Deploy Security Stack
+        run: |
+          aws cloudformation deploy --stack-name "$SECURITY_STACK" \
+            --template-file templates/security.yml --no-fail-on-empty-changeset \
+            --parameter-overrides StudentName=$STUDENT_1 VpcId=$VPC_ID \
+            --tags Proyecto=ExamenFinal Estudiante=$STUDENT_1
+
+      - name: Deploy EC2 Stack
+        run: |
+          aws cloudformation deploy --stack-name "$EC2_STACK" \
+            --template-file templates/ec2.yml --no-fail-on-empty-changeset \
+            --parameter-overrides StudentName=$STUDENT_2 S3StackName=$S3_STACK \
+              IamStackName=$IAM_STACK SecurityStackName=$SECURITY_STACK SubnetId=$SUBNET_A \
+            --tags Proyecto=ExamenFinal Estudiante=$STUDENT_2
+
+      - name: Deploy ALB-ASG Stack
+        run: |
+          aws cloudformation deploy --stack-name "$ALB_ASG_STACK" \
+            --template-file templates/alb-asg.yml --no-fail-on-empty-changeset \
+            --parameter-overrides StudentName=$STUDENT_2 S3StackName=$S3_STACK \
+              IamStackName=$IAM_STACK SecurityStackName=$SECURITY_STACK \
+              VpcId=$VPC_ID SubnetIds=$SUBNET_A,$SUBNET_B \
+            --tags Proyecto=ExamenFinal Estudiante=$STUDENT_2
+
+      - name: Deploy Automation Stack
+        run: |
+          aws cloudformation deploy --stack-name "$AUTOMATION_STACK" \
+            --template-file templates/automation.yml --no-fail-on-empty-changeset \
+            --capabilities CAPABILITY_NAMED_IAM \
+            --parameter-overrides StudentName=$STUDENT_2 AlbAsgStackName=$ALB_ASG_STACK IamStackName=$IAM_STACK \
+              "ScaleUp1Cron=$(date -u -d '+15 min' '+%M %H * * *')" \
+              "ScaleUp2Cron=$(date -u -d '+25 min' '+%M %H * * *')" \
+              "ScaleDown1Cron=$(date -u -d '+35 min' '+%M %H * * *')" \
+              "ScaleDown2Cron=$(date -u -d '+45 min' '+%M %H * * *')" \
+            --tags Proyecto=ExamenFinal Estudiante=$STUDENT_2
+
+      - name: Outputs
+        run: |
+          {
+            echo "## Outputs de CloudFormation"
+            for s in $S3_STACK $IAM_STACK $SECURITY_STACK $EC2_STACK $ALB_ASG_STACK $AUTOMATION_STACK; do
+              echo "### $s"; echo '| Output | Valor |'; echo '|---|---|'
+              aws cloudformation describe-stacks --stack-name "$s" \
+                --query 'Stacks[0].Outputs[].[OutputKey,OutputValue]' --output text | awk -F'\t' '{print "| "$1" | "$2" |"}'
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat "$GITHUB_STEP_SUMMARY"
