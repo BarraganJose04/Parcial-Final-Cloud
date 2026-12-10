@@ -1,0 +1,76 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Stack 3 - Security. Security Groups para el ALB, la EC2 publica y las instancias del ASG.
+
+Parameters:
+  StudentName:
+    Type: String
+    Description: Nombre-Apellido del estudiante (sin tildes ni espacios)
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: VPC donde se crean los Security Groups
+
+Resources:
+  ALBSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: !Sub SG-ALB-${StudentName}
+      GroupDescription: Permite HTTP desde Internet hacia el Application Load Balancer
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+          Description: HTTP publico
+      Tags:
+        - Key: Name
+          Value: !Sub SG-ALB-${StudentName}
+
+  EC2SecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: !Sub SG-EC2-${StudentName}
+      GroupDescription: Permite HTTP desde Internet hacia la EC2 publica con Elastic IP
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+          Description: HTTP publico
+      Tags:
+        - Key: Name
+          Value: !Sub SG-EC2-${StudentName}
+
+  ASGSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: !Sub SG-ASG-${StudentName}
+      GroupDescription: Permite HTTP solo desde el ALB hacia las instancias del ASG
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          SourceSecurityGroupId: !Ref ALBSecurityGroup
+          Description: HTTP solo desde el ALB
+      Tags:
+        - Key: Name
+          Value: !Sub SG-ASG-${StudentName}
+
+Outputs:
+  ALBSecurityGroupId:
+    Description: Security Group del ALB
+    Value: !Ref ALBSecurityGroup
+    Export:
+      Name: !Sub ${AWS::StackName}-ALBSecurityGroupId
+  EC2SecurityGroupId:
+    Description: Security Group de la EC2 publica
+    Value: !Ref EC2SecurityGroup
+    Export:
+      Name: !Sub ${AWS::StackName}-EC2SecurityGroupId
+  ASGSecurityGroupId:
+    Description: Security Group de las instancias del ASG
+    Value: !Ref ASGSecurityGroup
+    Export:
+      Name: !Sub ${AWS::StackName}-ASGSecurityGroupId
