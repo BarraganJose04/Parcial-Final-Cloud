@@ -1,0 +1,183 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Stack 4 - EC2 Estatica. Instancia Amazon Linux con Elastic IP que despliega la web desde S3 con Apache y sube logs a S3.
+
+Parameters:
+  StudentName:
+    Type: String
+    Description: Nombre-Apellido del estudiante (sin tildes ni espacios)
+  S3StackName:
+    Type: String
+  IamStackName:
+    Type: String
+  SecurityStackName:
+    Type: String
+  SubnetId:
+    Type: AWS::EC2::Subnet::Id
+    Description: Subred publica donde se lanza la instancia
+  InstanceType:
+    Type: String
+    Default: t3.micro
+  LatestAmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+
+Resources:
+  DeployWaitHandle:
+    Type: AWS::CloudFormation::WaitConditionHandle
+
+  DeployWaitCondition:
+    Type: AWS::CloudFormation::WaitCondition
+    DependsOn: EIPAssociation
+    Properties:
+      Handle: !Ref DeployWaitHandle
+      Timeout: '900'
+      Count: 1
+
+  ElasticIP:
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+      Tags:
+        - Key: Name
+          Value: !Sub EIP-${StudentName}
+
+  WebServer:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref LatestAmiId
+      InstanceType: !Ref InstanceType
+      SubnetId: !Ref SubnetId
+      IamInstanceProfile: !ImportValue
+        Fn::Sub: ${IamStackName}-InstanceProfileName
+      SecurityGroupIds:
+        - !ImportValue
+          Fn::Sub: ${SecurityStackName}-EC2SecurityGroupId
+      MetadataOptions:
+        HttpTokens: required
+      Tags:
+        - Key: Name
+          Value: !Sub EC2-${StudentName}
+      UserData:
+        Fn::Base64: !Sub
+          - |
+            #!/bin/bash
+            # ---------- Configuracion inyectada por CloudFormation ----------
+            mkdir -p /opt/webapp
+            cat > /opt/webapp/env <<EOF
+            BUCKET=${Bucket}
+            ORIGEN=EC2-Estatica
+            APP_VERSION=v1
+            STUDENT=${StudentName}
+            EXPECTED_IP=${ElasticIP}
+            EOF
+
+            # ---------- Script de despliegue (se ejecuta en cada arranque) ----------
+            cat > /usr/local/bin/webapp-deploy.sh <<'SCRIPT'
+            #!/bin/bash
+            source /opt/webapp/env
+            TS=$(date -u +%Y%m%dT%H%M%SZ)
+            mkdir -p /var/log/webapp
+            DEPLOY_LOG=/var/log/webapp/deploy-$TS.log
+            DEBUG_LOG=/var/log/webapp/debug-$TS.log
+            exec >>$DEBUG_LOG 2>&1
+            set -x
+            RC=0
+            log() { echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] $*" >> $DEPLOY_LOG; echo "LOG: $*"; }
+            TOKEN=$(curl -s -X PUT http://169.254.169.254/latest/api/token -H "X-aws-ec2-metadata-token-ttl-seconds: 21600")
+            md() { curl -s -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/$1; }
+
+            IID=$(md instance-id)
+            if [ -n "$EXPECTED_IP" ]; then
+              for i in $(seq 1 60); do [ "$(md public-ipv4)" = "$EXPECTED_IP" ] && break; sleep 5; done
+            fi
+            PUB_IP=$(md public-ipv4); PRIV_IP=$(md local-ipv4); AZ=$(md placement/availability-zone); ITYPE=$(md instance-type)
+            log "Inicio de despliegue | Origen=$ORIGEN | Estudiante=$STUDENT | Version=$APP_VERSION"
+            log "InstanceId=$IID | Tipo=$ITYPE | AZ=$AZ | IP privada=$PRIV_IP | IP publica=$PUB_IP"
+
+            if ! rpm -q httpd unzip >/dev/null; then
+              log "Instalando Apache y unzip"
+              dnf install -y httpd unzip || { RC=1; log "ERROR instalando paquetes"; }
+            fi
+
+            log "Descargando s3://$BUCKET/app/app.zip"
+            if aws s3 cp s3://$BUCKET/app/app.zip /tmp/app.zip; then
+              rm -rf /var/www/html/* && unzip -o -q /tmp/app.zip -d /var/www/html && log "Aplicacion descomprimida en /var/www/html"
+            else
+              RC=1; log "ERROR descargando la aplicacion desde S3"
+            fi
+
+            NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+            cat > /var/www/html/instance.json <<JSON
+            {"instanceId":"$IID","az":"$AZ","privateIp":"$PRIV_IP","publicIp":"$PUB_IP","origen":"$ORIGEN","version":"$APP_VERSION","estudiante":"$STUDENT","fecha":"$NOW"}
+            JSON
+            cat > /var/www/html/status.html <<HTML
+            <!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>Status - $IID</title>
+            <style>body{font-family:system-ui,sans-serif;max-width:720px;margin:40px auto;color:#1f2937}table{border-collapse:collapse;width:100%}td{border:1px solid #d1d5db;padding:8px}td:first-child{font-weight:600;background:#f3f4f6;width:40%}.ok{color:#047857;font-weight:700}</style></head>
+            <body><h1>Estado de la instancia</h1><p class="ok">Despliegue completado</p><table>
+            <tr><td>Estudiante</td><td>$STUDENT</td></tr>
+            <tr><td>Origen</td><td>$ORIGEN</td></tr>
+            <tr><td>Version Launch Template / App</td><td>$APP_VERSION</td></tr>
+            <tr><td>Instance ID</td><td>$IID</td></tr>
+            <tr><td>Tipo de instancia</td><td>$ITYPE</td></tr>
+            <tr><td>Zona de disponibilidad</td><td>$AZ</td></tr>
+            <tr><td>IP privada</td><td>$PRIV_IP</td></tr>
+            <tr><td>IP publica</td><td>$PUB_IP</td></tr>
+            <tr><td>Bucket S3</td><td>$BUCKET</td></tr>
+            <tr><td>Fecha de despliegue (UTC)</td><td>$NOW</td></tr>
+            </table></body></html>
+            HTML
+
+            systemctl enable --now httpd && systemctl restart httpd
+            sleep 2
+            if curl -sf http://localhost/status.html >/dev/null; then log "Sitio web respondiendo correctamente en http://$PUB_IP/"; else RC=1; log "ERROR el sitio web no responde"; fi
+            log "Fin de despliegue | Resultado=$([ $RC -eq 0 ] && echo EXITOSO || echo FALLIDO)"
+
+            set +x
+            aws s3 cp $DEPLOY_LOG s3://$BUCKET/logs/deploy/$ORIGEN-$IID-$TS.log
+            aws s3 cp $DEBUG_LOG s3://$BUCKET/logs/debug/$ORIGEN-$IID-$TS.log
+            exit $RC
+            SCRIPT
+            chmod +x /usr/local/bin/webapp-deploy.sh
+
+            cat > /etc/systemd/system/webapp-deploy.service <<'UNIT'
+            [Unit]
+            Description=Despliegue de la aplicacion web desde S3
+            After=network-online.target
+            Wants=network-online.target
+            [Service]
+            Type=oneshot
+            ExecStart=/usr/local/bin/webapp-deploy.sh
+            [Install]
+            WantedBy=multi-user.target
+            UNIT
+            systemctl daemon-reload && systemctl enable webapp-deploy.service
+
+            /usr/local/bin/webapp-deploy.sh
+            RESULT=$?
+            dnf install -y aws-cfn-bootstrap
+            /opt/aws/bin/cfn-signal -e $RESULT '${DeployWaitHandle}'
+          - Bucket: !ImportValue
+              Fn::Sub: ${S3StackName}-BucketName
+
+  EIPAssociation:
+    Type: AWS::EC2::EIPAssociation
+    Properties:
+      AllocationId: !GetAtt ElasticIP.AllocationId
+      InstanceId: !Ref WebServer
+
+Outputs:
+  InstanceId:
+    Description: ID de la instancia EC2
+    Value: !Ref WebServer
+  ElasticIP:
+    Description: Elastic IP asociada
+    Value: !Ref ElasticIP
+  WebsiteURL:
+    Description: URL del sitio web
+    Value: !Sub http://${ElasticIP}/
+  StatusURL:
+    Description: URL de status.html
+    Value: !Sub http://${ElasticIP}/status.html
+  AvailabilityZone:
+    Description: Zona de disponibilidad
+    Value: !GetAtt WebServer.AvailabilityZone

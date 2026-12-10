@@ -1,0 +1,84 @@
+name: Destroy
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Escriba DESTROY para eliminar toda la infraestructura'
+        required: true
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: aws-infra
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: us-east-1
+  STUDENT_1: Jose-Barragan   # Integrante 1: S3, IAM, Security
+  STUDENT_2: Esteban-Perez   # Integrante 2: EC2, ALB-ASG, Automation
+
+jobs:
+  destroy:
+    name: Destroy
+    if: github.ref == 'refs/heads/main' && github.event.inputs.confirm == 'DESTROY'
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Prepare variables
+        run: |
+          ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+          echo "BUCKET_NAME=s3-${STUDENT_1,,}-$ACCOUNT_ID" >> "$GITHUB_ENV"
+          cat > /tmp/delete-stack.sh <<'EOF'
+          #!/bin/bash
+          set -e
+          if aws cloudformation describe-stacks --stack-name "$1" >/dev/null 2>&1; then
+            echo "Eliminando stack $1"
+            aws cloudformation delete-stack --stack-name "$1"
+            aws cloudformation wait stack-delete-complete --stack-name "$1"
+            echo "Stack $1 eliminado"
+          else
+            echo "Stack $1 no existe, se omite"
+          fi
+          EOF
+          chmod +x /tmp/delete-stack.sh
+
+      - name: Destroy Automation Stack
+        run: /tmp/delete-stack.sh "Automation-$STUDENT_2"
+
+      - name: Destroy ALB-ASG Stack
+        run: /tmp/delete-stack.sh "ALB-ASG-$STUDENT_2"
+
+      - name: Destroy EC2 Stack
+        run: /tmp/delete-stack.sh "EC2-$STUDENT_2"
+
+      - name: Destroy Security Stack
+        run: /tmp/delete-stack.sh "SecurityGroups-$STUDENT_1"
+
+      - name: Destroy IAM Stack
+        run: /tmp/delete-stack.sh "IAM-$STUDENT_1"
+
+      - name: Empty S3 Bucket
+        run: |
+          if aws s3api head-bucket --bucket "$BUCKET_NAME" 2>/dev/null; then
+            aws s3 rm "s3://$BUCKET_NAME" --recursive
+          else
+            echo "Bucket $BUCKET_NAME no existe, se omite"
+          fi
+
+      - name: Destroy S3 Stack
+        run: /tmp/delete-stack.sh "S3-$STUDENT_1"
+
+      - name: Verify cleanup
+        run: |
+          aws cloudformation list-stacks --stack-status-filter CREATE_COMPLETE UPDATE_COMPLETE ROLLBACK_COMPLETE DELETE_FAILED \
+            --query "StackSummaries[?contains(StackName,'$STUDENT_1') || contains(StackName,'$STUDENT_2')].[StackName,StackStatus]" --output table
+          echo "Infraestructura eliminada" >> "$GITHUB_STEP_SUMMARY"
